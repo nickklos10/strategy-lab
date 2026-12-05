@@ -1,0 +1,1 @@
+"""Deterministic trading strategy research."""
