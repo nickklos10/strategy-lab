@@ -79,7 +79,7 @@ def strict_object(items: list[tuple[str, object]]) -> dict:
     obj: dict[str, object] = {}
     for key, value in items:
         if key in obj:
-            raise ValueError(f"duplicate key in search spec: {key}")
+            raise ValueError(f"duplicate key in JSON: {key}")
         obj[key] = value
     return obj
 

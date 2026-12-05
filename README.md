@@ -79,6 +79,42 @@ The versioned JSON spec declares a hypothesis and a grid of integer lookbacks fo
 
 The report records input and spec hashes, all candidate attempts and rejection reasons, actual validation and test boundaries, and out-of-sample fills and equity. Incomplete trailing test windows are reported as unused bars. The synthetic example evaluates seven settings in each of four folds and selects a candidate twice. This is a discovery report. Statistical confirmation against a null and fresh data is a subsequent step.
 
+## Confirm a frozen shortlist
+
+Install the statistics extra to enable confirmation.
+
+~~~sh
+python -m pip install '.[statistics]'
+~~~
+
+Run discovery using a verified snapshot. Before the first test open, freeze its selected candidates, costs, calendar boundaries, and inference settings. Set `TEST_START` and `TEST_END` to the exact first scored open and last scored close with timezone offsets. Set the start at or after the last close in the discovery input, including any unused tail bars.
+
+~~~sh
+strategy-lab walk-forward --snapshot "$DISCOVERY_SNAPSHOT" \
+  --spec examples/strategy_search.json --fee-bps 10 --slippage-bps 5 > discovery.json
+strategy-lab freeze-confirmation discovery.json --discovery-snapshot "$DISCOVERY_SNAPSHOT" \
+  --start "$TEST_START" --end "$TEST_END" --min-edge-bps 1 --block-lengths 6 12 24
+~~~
+
+After the test window closes, set `PLAN` to the printed plan path and `HOLDOUT_SNAPSHOT` to the verified test snapshot. Include enough earlier bars for signal warmup. Binance archive and REST snapshots can be used together for the same Spot symbol. Equity feed and price adjustment labels must match discovery.
+
+~~~sh
+strategy-lab confirm --plan "$PLAN" --snapshot "$HOLDOUT_SNAPSHOT"
+~~~
+
+Confirmation compares each frozen candidate’s mean net session return against buy-and-hold and the declared minimum excess in basis points. Its stationary bootstrap draws the same time indices for all candidates. Bartlett standard errors are recomputed within each draw, then a global max test and Romano–Wolf step-down p-values account for the search across the frozen family. The first block length is primary. A candidate must also pass every specified sensitivity length and the minimum fill threshold. [Romano and Wolf](https://econ-papers.upf.edu/papers/712.pdf)
+
+The report includes mean excess, adjusted p-values, approximate simultaneous lower bounds, fill counts, and the resolution of the resampling test. The first result for a plan is retained in `data/confirmation_results/`. Replaying the same snapshot returns that result. The CLI rejects replacement snapshots for a scored plan.
+
+The inference assumes the return differentials are sufficiently stable for block resampling. The error budget applies to each frozen family. Allocate alpha across repeated confirmation cohorts before using the pipeline indefinitely. The local freeze records a plan and its hash. Independent proof of preregistration requires storing that plan before the window in a system with a trusted timestamp.
+
+Reproduce the finite-sample checks on synthetic dependent returns with zero edge and a known injected edge.
+
+~~~sh
+python examples/evaluate_confirmation.py
+python examples/evaluate_confirmation.py --seed 406
+~~~
+
 ## PR sequence
 
 | PR | Scope | Evaluation required for review |
@@ -96,6 +132,7 @@ Each PR should include its evaluation command, the expected outcome, and the obs
 ### Tests
 
 ~~~sh
+python -m pip install '.[statistics]'
 python -m unittest discover -s tests -v
 ~~~
 
