@@ -4,6 +4,7 @@ import base64
 import csv
 import json
 import re
+import sqlite3
 from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime, time, timezone
@@ -16,11 +17,14 @@ from .bar_csv import utc_timestamp
 from .confirmation_cli import confirm_report
 from .confirmation_plan import Plan, read_plan
 from .nightly_config import Job, NightlyConfig, read_config
+from .paper import advance as advance_paper
+from .paper import enroll as enroll_paper
 from .reports import discovery_report, report_bytes
 from .snapshots import put_immutable, sha256, verify_snapshot
 from .strategies import with_fields
 
 STAGE_ERRORS = (OSError, ValueError, OverflowError, DecimalException, csv.Error, BadZipFile)
+PAPER_ERRORS = (*STAGE_ERRORS, sqlite3.Error)
 
 
 @contextmanager
@@ -172,6 +176,47 @@ def process_confirmations(
     return results, withheld
 
 
+def process_paper(config: NightlyConfig, root: Path, store: Path, directory: Path,
+                  cutoff: datetime, now: datetime) -> list[dict]:
+    results = []
+    for index, job in enumerate(config.paper):
+        checkpoint = directory / "paper" / f"{index}.json"
+        if checkpoint.exists():
+            results.append(json.loads(checkpoint.read_bytes()))
+            continue
+        path = root / job.plan
+        entry = {"plan_id": path.stem, "symbol": job.source.symbol, "start": job.start.isoformat()}
+        try:
+            plan = read_plan(path)
+            source_market = job.source.market()
+            if ({key: value for key, value in source_market.items() if key != "feed"}
+                    != {key: value for key, value in plan.market.items() if key != "feed"}):
+                raise ValueError("paper source does not match the confirmation market")
+            receipt = path.parent.parent / "confirmation_results" / path.name
+            if cutoff < plan.end or not receipt.exists():
+                results.append({**entry, "status": "pending_confirmation"})
+                continue
+            campaigns = enroll_paper(
+                path, store / "paper", candidate=None, mode="shadow", start=job.start,
+                now=now, feed=job.source.feed, min_orders=job.min_orders,
+            )
+            paths = [str(campaign.relative_to(store)) for campaign in campaigns]
+            if not campaigns:
+                result = {**entry, "status": "no_passes"}
+            elif cutoff <= job.start:
+                result = {**entry, "status": "enrolled", "campaigns": paths}
+            else:
+                snapshot = job.source.acquire(root, store, cutoff, None)
+                states = [advance_paper(campaign, snapshot.manifest, now=cutoff) for campaign in campaigns]
+                result = {**entry, "status": "advanced", "campaigns": paths, "reports": states}
+        except PAPER_ERRORS as exc:
+            results.append({**entry, "status": "paper_error", "error": str(exc)})
+            continue
+        put_immutable(checkpoint, report_bytes(result))
+        results.append(result)
+    return results
+
+
 def run_nightly(config_path: Path, store: Path, day: date, *, now: datetime) -> tuple[Path, dict]:
     cutoff = datetime.combine(day, time.min, timezone.utc)
     if now.utcoffset() is None or cutoff > now:
@@ -191,6 +236,7 @@ def run_nightly(config_path: Path, store: Path, day: date, *, now: datetime) -> 
         if len({path.stem for path, _, _ in paths}) != len(paths):
             raise ValueError("nightly confirmation plans must be distinct")
         confirmations, withheld = process_confirmations(paths, cutoff)
+        paper = process_paper(config, root, store, directory, cutoff, now)
         discovery = []
         for job in config.jobs:
             market = job.source.market()
@@ -205,12 +251,14 @@ def run_nightly(config_path: Path, store: Path, day: date, *, now: datetime) -> 
                 cutoff=as_of, protect_from=protect_from,
             ))
 
-        failed = any(item["status"].endswith("_error") for item in discovery + confirmations)
+        failed = any(item["status"].endswith("_error") for item in discovery + confirmations + paper)
         manifest = {
             "schema_version": 1, "run_id": f"{config.name}/{day.isoformat()}", "cutoff": cutoff.isoformat(),
             "config_sha256": config_sha, "discovery": discovery, "confirmations": confirmations,
             "status": "failed" if failed else "complete",
         }
+        if config.paper:
+            manifest["paper"] = paper
         publish(directory / "brief.md", render_brief(manifest).encode("utf-8"))
         publish(directory / "manifest.json", report_bytes(manifest))
         return directory, manifest
@@ -272,5 +320,18 @@ def render_brief(manifest: dict) -> str:
             lines.append("")
     if completed and not passed:
         lines.extend(("No confirmed candidates passed.", ""))
+    if manifest.get("paper"):
+        lines.extend(("## Paper campaigns", ""))
+        for entry in manifest["paper"]:
+            label = f"{one_line(entry['symbol'])} · {entry['status'].replace('_', ' ')}"
+            if entry["status"] == "paper_error":
+                label += f" · {one_line(entry['error'])}"
+            lines.append(f"- {label}")
+            for report in entry.get("reports", []):
+                lines.append(
+                    f"  - {candidate_name(report['candidate'])} · {report['state'].replace('_', ' ')} · "
+                    f"{report['observed_calendar_days']} observed days · {report['completed_orders_with_fills']} filled orders"
+                )
+        lines.append("")
     lines.append(f"Run status · {manifest['status']}.")
     return "\n".join(lines) + "\n"

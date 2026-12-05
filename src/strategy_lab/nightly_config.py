@@ -8,6 +8,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from .binance import ingest_binance
+from .bar_csv import utc_timestamp
 from .confirmation_plan import parse_costs
 from .backtest import Costs
 from .snapshots import Snapshot
@@ -72,10 +73,19 @@ class Confirmation:
 
 
 @dataclass(frozen=True)
+class PaperJob:
+    plan: str
+    start: datetime
+    source: BinanceSource | StockSource
+    min_orders: int
+
+
+@dataclass(frozen=True)
 class NightlyConfig:
     name: str
     jobs: tuple[Job, ...]
     confirmations: tuple[Confirmation, ...]
+    paper: tuple[PaperJob, ...]
 
 
 def required_text(value: object, label: str) -> str:
@@ -106,14 +116,16 @@ def read_source(raw: object) -> BinanceSource | StockSource:
 
 
 def read_config(payload: bytes) -> NightlyConfig:
+    content = json.loads(payload, object_pairs_hook=strict_object)
+    if isinstance(content, dict):
+        content.setdefault("paper", [])
     data = with_fields(
-        json.loads(payload, object_pairs_hook=strict_object),
-        {"schema_version", "name", "jobs", "confirmations"}, "nightly config",
+        content, {"schema_version", "name", "jobs", "confirmations", "paper"}, "nightly config",
     )
     if type(data["schema_version"]) is not int or data["schema_version"] != 1:
         raise ValueError("unsupported nightly config schema")
-    if not isinstance(data["jobs"], list) or not isinstance(data["confirmations"], list):
-        raise ValueError("nightly jobs and confirmations must be lists")
+    if any(not isinstance(data[key], list) for key in ("jobs", "confirmations", "paper")):
+        raise ValueError("nightly jobs, confirmations, and paper must be lists")
     jobs = []
     for item in data["jobs"]:
         job = with_fields(item, {"name", "spec", "initial_cash", "costs", "source"}, "nightly job")
@@ -130,8 +142,18 @@ def read_config(payload: bytes) -> NightlyConfig:
         confirmations.append(Confirmation(
             required_text(entry["plan"], "plan path"), required_text(entry["snapshot"], "snapshot path")
         ))
+    paper = []
+    for item in data["paper"]:
+        entry = with_fields(item, {"plan", "start", "source", "min_orders"}, "nightly paper campaign")
+        if type(entry["min_orders"]) is not int or entry["min_orders"] < 2:
+            raise ValueError("nightly paper needs at least two completed orders")
+        paper.append(PaperJob(required_text(entry["plan"], "plan path"),
+                              utc_timestamp(required_text(entry["start"], "paper start")),
+                              read_source(entry["source"]), entry["min_orders"]))
     if len({job.name for job in jobs}) != len(jobs):
         raise ValueError("nightly job names must be distinct")
-    if not jobs and not confirmations:
-        raise ValueError("configure at least one discovery job or confirmation plan")
-    return NightlyConfig(slug(data["name"], "nightly name"), tuple(jobs), tuple(confirmations))
+    if not jobs and not confirmations and not paper:
+        raise ValueError("configure at least one discovery job, confirmation plan, or paper campaign")
+    if len({entry.plan for entry in paper}) != len(paper):
+        raise ValueError("nightly paper plan paths must be distinct")
+    return NightlyConfig(slug(data["name"], "nightly name"), tuple(jobs), tuple(confirmations), tuple(paper))

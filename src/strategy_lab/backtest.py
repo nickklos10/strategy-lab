@@ -81,6 +81,28 @@ def check_bar_order(previous: Bar, current: Bar) -> None:
         raise ValueError("bars must be chronological and non-overlapping")
 
 
+def model_fill(
+    side: Literal["buy", "sell"], previous: Bar, current: Bar, *,
+    cash: Decimal, quantity: Decimal, costs: Costs,
+) -> Fill:
+    """Price a full position change at the next open with the reference cost model."""
+    fee_rate = costs.fee_bps / BASIS_POINTS
+    slippage = costs.slippage_bps / BASIS_POINTS
+    if side == "buy":
+        price = current.open_price * (ONE + slippage)
+        notional = cash / (ONE + fee_rate)
+        fee = cash - notional
+        quantity = notional / price
+        cash_after = ZERO
+    else:
+        price = current.open_price * (ONE - slippage)
+        notional = quantity * price
+        fee = notional * fee_rate
+        cash_after = cash + notional - fee
+    return Fill(side, previous.close_time, current.open_time, current.open_price,
+                price, quantity, notional, fee, cash_after)
+
+
 def run_backtest(
     bars: Iterable[Bar],
     signal: CloseSignal,
@@ -94,8 +116,6 @@ def run_backtest(
         raise ValueError("initial cash must be finite and greater than zero")
 
     with localcontext(ACCOUNTING_CONTEXT):
-        fee_rate = costs.fee_bps / BASIS_POINTS
-        slippage = costs.slippage_bps / BASIS_POINTS
         cash = initial_cash
         quantity = ZERO
         fills: list[Fill] = []
@@ -114,25 +134,13 @@ def run_backtest(
 
             if previous is not None:
                 if target_long and quantity == ZERO:
-                    price = bar.open_price * (ONE + slippage)
-                    notional = cash / (ONE + fee_rate)
-                    fee = cash - notional
-                    quantity = notional / price
-                    cash = ZERO
-                    fills.append(Fill(
-                        "buy", previous.close_time, bar.open_time, bar.open_price,
-                        price, quantity, notional, fee, cash,
-                    ))
+                    fill = model_fill("buy", previous, bar, cash=cash, quantity=quantity, costs=costs)
+                    fills.append(fill)
+                    cash, quantity = fill.cash_after, fill.quantity
                 elif not target_long and quantity > ZERO:
-                    price = bar.open_price * (ONE - slippage)
-                    notional = quantity * price
-                    fee = notional * fee_rate
-                    cash = notional - fee
-                    fills.append(Fill(
-                        "sell", previous.close_time, bar.open_time, bar.open_price,
-                        price, quantity, notional, fee, cash,
-                    ))
-                    quantity = ZERO
+                    fill = model_fill("sell", previous, bar, cash=cash, quantity=quantity, costs=costs)
+                    fills.append(fill)
+                    cash, quantity = fill.cash_after, ZERO
 
             equity = cash + quantity * bar.close_price
             equity_curve.append(EquityPoint(bar.close_time, cash, quantity, equity))
