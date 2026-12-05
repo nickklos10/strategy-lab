@@ -28,6 +28,7 @@ def import_stock_csv(
     feed: str,
     adjustment: str,
     as_of: datetime,
+    protect_from: datetime | None = None,
 ) -> Snapshot:
     if as_of.utcoffset() is None:
         raise ValueError("as_of must include a timezone")
@@ -41,6 +42,8 @@ def import_stock_csv(
     sessions = read_sessions(raw_sessions)
     completed_sessions = tuple(session for session in sessions if session.close_time <= as_of)
     bars = read_bars(raw_bars)
+    if protect_from is not None and any(bar.open_time >= protect_from for bar in bars):
+        raise ValueError("stock discovery CSV contains bars from a protected confirmation window")
     completed_bars = validate_coverage(
         (bar for bar in bars if bar.close_time <= as_of),
         completed_sessions,

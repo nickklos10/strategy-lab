@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "windows": {"train_bars": 120, "test_bars": 20, "validation_folds": 4, "gap_bars": 1},
+  "families": [
+    {
+      "rule": "momentum",
+      "hypothesis": "Directional returns may persist for several weeks.",
+      "lookbacks": [3, 5, 8, 13, 21]
+    },
+    {
+      "rule": "breakout",
+      "hypothesis": "Closes above recent highs may precede continued buying.",
+      "lookbacks": [3, 5, 8, 13, 21]
+    },
+    {
+      "rule": "mean_reversion",
+      "hypothesis": "Closes below the recent average may be followed by a rebound.",
+      "lookbacks": [3, 5, 8, 13, 21]
+    }
+  ]
+}

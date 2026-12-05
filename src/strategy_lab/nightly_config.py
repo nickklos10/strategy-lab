@@ -1,0 +1,137 @@
+"""Inputs for a named nightly research run."""
+
+import json
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+from .binance import ingest_binance
+from .confirmation_plan import parse_costs
+from .backtest import Costs
+from .snapshots import Snapshot
+from .stocks import import_stock_csv
+from .strategies import strict_object, with_fields
+
+
+@dataclass(frozen=True)
+class BinanceSource:
+    symbol: str
+    feed: str
+    days: int
+
+    def market(self) -> dict[str, str]:
+        return {
+            "asset_class": "crypto", "venue": "binance_spot", "symbol": self.symbol,
+            "adjustment": "raw", "interval": "1d",
+        }
+
+    def acquire(self, _root: Path, store: Path, cutoff: datetime, protect_from: datetime | None) -> Snapshot:
+        day = cutoff.date()
+        return ingest_binance(
+            self.symbol, day - timedelta(days=self.days), day, store,
+            source=self.feed, as_of=cutoff, protect_from=protect_from,
+        )
+
+
+@dataclass(frozen=True)
+class StockSource:
+    symbol: str
+    feed: str
+    adjustment: str
+    bars: str
+    sessions: str
+
+    def market(self) -> dict[str, str]:
+        return {
+            "asset_class": "equity", "symbol": self.symbol, "feed": self.feed,
+            "adjustment": self.adjustment, "interval": "1d",
+        }
+
+    def acquire(self, root: Path, store: Path, cutoff: datetime, protect_from: datetime | None) -> Snapshot:
+        return import_stock_csv(
+            root / self.bars, root / self.sessions, store, symbol=self.symbol,
+            feed=self.feed, adjustment=self.adjustment, as_of=cutoff, protect_from=protect_from,
+        )
+
+
+@dataclass(frozen=True)
+class Job:
+    name: str
+    spec: str
+    initial_cash: Decimal
+    costs: Costs
+    source: BinanceSource | StockSource
+
+
+@dataclass(frozen=True)
+class Confirmation:
+    plan: str
+    snapshot: str
+
+
+@dataclass(frozen=True)
+class NightlyConfig:
+    name: str
+    jobs: tuple[Job, ...]
+    confirmations: tuple[Confirmation, ...]
+
+
+def required_text(value: object, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} must be a nonempty string")
+    return value
+
+
+def slug(value: object, label: str) -> str:
+    name = required_text(value, label)
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", name):
+        raise ValueError(f"{label} must use lowercase letters, digits, underscores, or hyphens")
+    return name
+
+
+def read_source(raw: object) -> BinanceSource | StockSource:
+    if not isinstance(raw, dict):
+        raise ValueError("market source must be an object")
+    if raw.get("type") == "binance":
+        data = with_fields(raw, {"type", "symbol", "feed", "days"}, "Binance source")
+        if type(data["days"]) is not int or data["days"] < 1 or data["feed"] not in ("archive", "rest"):
+            raise ValueError("Binance source needs positive days and an archive or rest feed")
+        return BinanceSource(required_text(data["symbol"], "Binance symbol"), data["feed"], data["days"])
+    if raw.get("type") == "stocks":
+        data = with_fields(raw, {"type", "symbol", "feed", "adjustment", "bars", "sessions"}, "stock source")
+        return StockSource(**{key: required_text(value, key) for key, value in data.items() if key != "type"})
+    raise ValueError("market source type must be binance or stocks")
+
+
+def read_config(payload: bytes) -> NightlyConfig:
+    data = with_fields(
+        json.loads(payload, object_pairs_hook=strict_object),
+        {"schema_version", "name", "jobs", "confirmations"}, "nightly config",
+    )
+    if type(data["schema_version"]) is not int or data["schema_version"] != 1:
+        raise ValueError("unsupported nightly config schema")
+    if not isinstance(data["jobs"], list) or not isinstance(data["confirmations"], list):
+        raise ValueError("nightly jobs and confirmations must be lists")
+    jobs = []
+    for item in data["jobs"]:
+        job = with_fields(item, {"name", "spec", "initial_cash", "costs", "source"}, "nightly job")
+        cash = Decimal(str(job["initial_cash"]))
+        if not cash.is_finite() or cash <= 0:
+            raise ValueError("nightly job initial cash must be finite and positive")
+        jobs.append(Job(
+            slug(job["name"], "job name"), required_text(job["spec"], "spec path"),
+            cash, parse_costs(job["costs"]), read_source(job["source"]),
+        ))
+    confirmations = []
+    for item in data["confirmations"]:
+        entry = with_fields(item, {"plan", "snapshot"}, "nightly confirmation")
+        confirmations.append(Confirmation(
+            required_text(entry["plan"], "plan path"), required_text(entry["snapshot"], "snapshot path")
+        ))
+    if len({job.name for job in jobs}) != len(jobs):
+        raise ValueError("nightly job names must be distinct")
+    if not jobs and not confirmations:
+        raise ValueError("configure at least one discovery job or confirmation plan")
+    return NightlyConfig(slug(data["name"], "nightly name"), tuple(jobs), tuple(confirmations))

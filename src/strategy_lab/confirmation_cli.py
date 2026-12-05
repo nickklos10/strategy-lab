@@ -51,15 +51,15 @@ def freeze_report(args: argparse.Namespace, now: datetime) -> dict:
     return {"plan_id": path.stem, "plan": str(path), "candidate_count": len(plan.candidates)}
 
 
-def confirm_report(args: argparse.Namespace, now: datetime) -> dict:
-    plan = read_plan(args.plan)
-    snapshot = verify_snapshot(args.snapshot)
-    if args.plan.parent.name != "confirmation_plans":
+def confirm_report(plan_path: Path, snapshot_path: Path, now: datetime) -> dict:
+    plan = read_plan(plan_path)
+    snapshot = verify_snapshot(snapshot_path)
+    if plan_path.parent.name != "confirmation_plans":
         raise ValueError("use the plan from its confirmation_plans directory")
-    result_path = args.plan.parent.parent / "confirmation_results" / args.plan.name
+    result_path = plan_path.parent.parent / "confirmation_results" / plan_path.name
     if result_path.exists():
         report = json.loads(result_path.read_bytes())
-        if not isinstance(report, dict) or report.get("plan_id") != args.plan.stem:
+        if not isinstance(report, dict) or report.get("plan_id") != plan_path.stem:
             raise ValueError("stored confirmation result does not match the plan")
         if report.get("confirmation_snapshot_id") != snapshot.snapshot_id:
             raise ValueError("this plan already recorded a result for a different confirmation snapshot")
@@ -72,7 +72,7 @@ def confirm_report(args: argparse.Namespace, now: datetime) -> dict:
             raise
         raise ValueError("install the statistics extra to run confirmation: pip install '.[statistics]'") from exc
 
-    report = {"plan_id": args.plan.stem, **confirm(plan, snapshot, now=now)}
+    report = {"plan_id": plan_path.stem, **confirm(plan, snapshot, now=now)}
     payload = (json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n").encode()
     put_immutable(result_path, payload)
     return json.loads(payload)
@@ -81,7 +81,8 @@ def confirm_report(args: argparse.Namespace, now: datetime) -> dict:
 def run_confirmation(args: argparse.Namespace) -> int:
     try:
         now = datetime.now(timezone.utc)
-        report = freeze_report(args, now) if args.command == "freeze-confirmation" else confirm_report(args, now)
+        report = (freeze_report(args, now) if args.command == "freeze-confirmation"
+                  else confirm_report(args.plan, args.snapshot, now))
         print(json.dumps(report, indent=2, allow_nan=False))
     except (OSError, ValueError, DecimalException, OverflowError, csv.Error) as exc:
         print(f"strategy-lab: {exc}", file=sys.stderr)

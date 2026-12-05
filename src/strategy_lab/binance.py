@@ -119,6 +119,7 @@ def ingest_binance(
     source: str,
     as_of: datetime,
     fetch: Fetch = fetch_public,
+    protect_from: datetime | None = None,
 ) -> Snapshot:
     if not re.fullmatch(r"[A-Z0-9]{2,30}", symbol):
         raise ValueError("Binance symbol must be uppercase ASCII letters and digits")
@@ -151,6 +152,8 @@ def ingest_binance(
             sources.append(raw)
             page_start = page_end
 
+    if protect_from is not None and any(bar.open_time >= protect_from for bar in bars):
+        raise ValueError("Binance discovery response contains bars from a protected confirmation window")
     completed = validate_coverage((bar for bar in bars if bar.close_time <= as_of), sessions)
     return save_snapshot(
         store,

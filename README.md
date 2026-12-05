@@ -115,6 +115,20 @@ python examples/evaluate_confirmation.py
 python examples/evaluate_confirmation.py --seed 406
 ~~~
 
+## Run nightly research
+
+~~~sh
+strategy-lab nightly --config examples/nightly_config.json --date 2026-01-01 --store data/nightly
+~~~
+
+Run a named JSON profile for one UTC date. The date is a midnight data cutoff. Omit it to use the current UTC date. The sample profile downloads a year of public Binance Spot bars and searches the settings in `examples/nightly_search.json`. Additional jobs can use Binance archives or REST, or stock CSV and session files. Resolve input paths relative to the profile. Replace the search spec between slots to evaluate a new agent proposal.
+
+Each slot stores its configuration fingerprint, a copy of the search specs, verified snapshot IDs, trial report hashes, the run manifest, and a Markdown brief. Repeat the same command and date to recover a failed slot. Completed jobs remain pinned to their original inputs. A repeat after success reproduces the manifest and brief byte for byte. The runner continues other jobs when a market fails and writes the failure into the brief. Exit code `1` indicates a recorded stage failure. Exit code `2` indicates an invalid invocation or setup error.
+
+For a stock job, use `source.type` of `stocks` and supply `bars`, `sessions`, `symbol`, `feed`, and `adjustment`. The stock data export and session calendar are maintained outside the runner. To score a pre-registered plan, add a `plan` and `snapshot` entry to `confirmations`. The runner verifies the plan and waits for its end before reading the confirmation snapshot. For a matching discovery instrument, it cuts off prices at the start of any pending or failed confirmation. Supply stock discovery CSVs that omit the protected rows. The runner uses the existing frozen plan and its alpha allocation.
+
+The [Nightly research workflow](.github/workflows/nightly.yml) is configured for 4:17 a.m. Eastern time on GitHub Actions. It runs the public Binance example, restores and saves a checkpoint by UTC date, and posts the morning brief to the run summary. Failed stages get up to two retries. Manual workflow dispatch accepts the same cutoff date for recovery or backfill. Keep the store on a persistent POSIX filesystem for local scheduled runs and use the GitHub workflow’s public example for repository-hosted reports.
+
 ## PR sequence
 
 | PR | Scope | Evaluation required for review |

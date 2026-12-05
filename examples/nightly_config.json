@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "name": "strategy-lab-demo",
+  "jobs": [
+    {
+      "name": "btc-spot",
+      "spec": "nightly_search.json",
+      "initial_cash": "10000",
+      "costs": {"fee_bps": "10", "slippage_bps": "5"},
+      "source": {"type": "binance", "symbol": "BTCUSDT", "feed": "archive", "days": 365}
+    }
+  ],
+  "confirmations": []
+}
