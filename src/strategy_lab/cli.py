@@ -11,6 +11,8 @@ from pathlib import Path
 
 from .backtest import Bar, Costs, run_backtest
 from .bar_csv import read_bars
+from .confirmation_cli import configure_confirmation, run_confirmation
+from .confirmation_plan import BENCHMARK
 from .ingest_cli import configure_ingest, run_ingest
 from .snapshots import load_snapshot, sha256
 from .strategies import read_search_spec
@@ -57,10 +59,13 @@ def main(argv: list[str] | None = None) -> int:
     configure_research_inputs(search)
     search.add_argument("--spec", type=Path, required=True, help="JSON strategy and window specification")
     configure_ingest(commands.add_parser("ingest", help="validate and snapshot daily market data"))
+    configure_confirmation(commands)
 
     args = parser.parse_args(argv)
     if args.command == "ingest":
         return run_ingest(args)
+    if args.command in {"freeze-confirmation", "confirm"}:
+        return run_confirmation(args)
     try:
         raw, snapshot_id = load_snapshot(args.snapshot) if args.snapshot else (args.bars.read_bytes(), None)
         bars = read_bars(raw)
@@ -73,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
                 "spec_sha256": sha256(spec_bytes),
                 "spec": asdict(spec),
                 "warmup_bars": spec.warmup_bars,
-                "benchmark": "buy_and_hold_within_each_period",
+                "benchmark": BENCHMARK,
                 **asdict(evaluation),
             }
         else:

@@ -35,6 +35,13 @@ class Snapshot:
     bar_count: int
 
 
+@dataclass(frozen=True)
+class VerifiedSnapshot:
+    raw_bars: bytes
+    snapshot_id: str
+    market: dict[str, str]
+
+
 def validate_sessions(sessions: tuple[Session, ...]) -> None:
     if not sessions:
         raise ValueError("at least one completed session is required")
@@ -134,7 +141,7 @@ def save_snapshot(
     return Snapshot(snapshot_id, manifest, bars_path, len(bars))
 
 
-def load_snapshot(manifest: Path) -> tuple[bytes, str]:
+def verify_snapshot(manifest: Path) -> VerifiedSnapshot:
     """Read the normalized input and verify its binding to a stored snapshot."""
     manifest_bytes = manifest.read_bytes()
     snapshot_id = sha256(manifest_bytes)
@@ -153,4 +160,12 @@ def load_snapshot(manifest: Path) -> tuple[bytes, str]:
     raw = (manifest.parent.parent / object_path).read_bytes()
     if sha256(raw) != digest:
         raise ValueError("snapshot bar contents fail SHA-256 verification")
-    return raw, snapshot_id
+    market = metadata.get("market")
+    if not isinstance(market, dict) or any(not isinstance(value, str) for value in market.values()):
+        raise ValueError("snapshot is missing valid market metadata")
+    return VerifiedSnapshot(raw, snapshot_id, market)
+
+
+def load_snapshot(manifest: Path) -> tuple[bytes, str]:
+    snapshot = verify_snapshot(manifest)
+    return snapshot.raw_bars, snapshot.snapshot_id
