@@ -27,7 +27,7 @@ The expected momentum ledger buys 10 units at 110 and pays 110 in fees, then sel
 
 ### Input and output
 
-Provide a UTF-8 CSV with the columns below. Use ISO 8601 timestamps with an explicit timezone offset and finite, positive prices. Each row is a completed bar. Provide one instrument per file in chronological order with no overlapping bars. The reference engine permits session gaps and uses the next supplied open, so the data adapter will eventually be responsible for detecting missing expected bars.
+Provide a UTF-8 CSV with the columns below. Use ISO 8601 timestamps with an explicit timezone offset and finite, positive prices. Provide one instrument per file in chronological order with no overlapping bars. A plain CSV uses the next supplied open. Use a data snapshot to validate coverage against an expected schedule before backtesting.
 
 ~~~csv
 open_time,close_time,open,close
@@ -36,7 +36,33 @@ open_time,close_time,open,close
 
 The CLI emits JSON with the input SHA-256, settings, fill ledgers, and close-by-close equity for both rules. Prices, cash, and returns are decimal strings. The report uses UTC timestamps and has no generated timestamp, so identical inputs and settings produce identical output.
 
-The reference model covers long-or-cash positions, constant fees and slippage, and next-open fills. Data ingestion, exchange lot rules, corporate actions, statistical inference, and paper execution each have their own PR below. Use consistently denominated prices and cash.
+The reference model covers long-or-cash positions, constant fees and slippage, and next-open fills. Use consistently denominated prices and cash.
+
+## Create a market-data snapshot
+
+For Binance Spot, use the public archive for historical backfills and REST for recent completed bars. Both accept a half-open range of UTC days and cap coverage at the most recent completed daily close. Archive imports verify the companion checksum for every ZIP and use monthly files for mature full months. The manifest records the requested and effective range. [Binance archive](https://github.com/binance/binance-public-data) · [Public market-data API](https://developers.binance.com/docs/binance-spot-api-docs/faqs/market_data_only)
+
+~~~sh
+strategy-lab ingest binance BTCUSDT --start 2024-12-31 --end 2025-01-02
+strategy-lab ingest binance BTCUSDT --start 2024-12-31 --end 2025-01-02 --source rest
+~~~
+
+For equities, export the same bar columns shown above. Supply a second CSV with `open_time,close_time` for every expected session in the input window, including early closes and omitting holidays. Supply the actual source feed and price adjustment policy. The import records those labels and uses the prices as supplied. It does not download equity quotes or apply corporate actions.
+
+~~~sh
+strategy-lab ingest stocks examples/synthetic_bars.csv \
+  --sessions examples/synthetic_sessions.csv \
+  --symbol SYNTH --feed fixtures --adjustment raw --as-of 2025-01-11T00:00:00Z
+~~~
+
+Both commands exclude unclosed bars and reject missing, duplicate, or mismatched completed bars. An optional `--as-of` cuts off the session timeline. A historical cutoff does not undo provider revisions or establish when a vendor first published a bar.
+
+The default store is `data/`. Each manifest records the source URLs or file names, raw objects and their SHA-256 digests, coverage, and the normalized CSV hash. Identical inputs and coverage reuse the same snapshot. A revised archive produces a new snapshot and leaves the old one available. The ingest command prints the manifest path. Pass that path to the backtest to verify the normalized bytes and record the snapshot ID in the report.
+
+~~~sh
+strategy-lab backtest --snapshot data/snapshots/SNAPSHOT_ID.json \
+  --fee-bps 10 --slippage-bps 5
+~~~
 
 ## PR sequence
 
@@ -58,7 +84,7 @@ Each PR should include its evaluation command, the expected outcome, and the obs
 python -m unittest discover -s tests -v
 ~~~
 
-The suite includes CLI evaluation on the synthetic ledger, deterministic output, invalid input handling, and a prefix replay that checks earlier results are independent of later bars.
+The suite includes CLI evaluation on the synthetic ledger, deterministic output, invalid input handling, and a prefix replay that checks earlier results are independent of later bars. Ingestion tests cover the Binance timestamp transition, archive revisions and checksums, REST pagination, stock session coverage, and backtest verification of the normalized snapshot.
 
 ### Research references
 

@@ -1,9 +1,7 @@
-"""Read one bar series and emit a reproducible JSON backtest report."""
+"""Create market-data snapshots and run reproducible backtests."""
 
 import argparse
 import csv
-import hashlib
-import io
 import json
 import sys
 from dataclasses import asdict
@@ -12,30 +10,9 @@ from decimal import Decimal, DecimalException
 from pathlib import Path
 
 from .backtest import Bar, Costs, run_backtest
-
-COLUMNS = {"open_time", "close_time", "open", "close"}
-
-
-def read_bars(raw: bytes) -> tuple[Bar, ...]:
-    reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
-    header = reader.fieldnames
-    if header is None or len(header) != len(COLUMNS) or set(header) != COLUMNS:
-        raise ValueError("CSV must have exactly these columns: open_time, close_time, open, close")
-
-    bars = []
-    for row in reader:
-        try:
-            if None in row or any(value is None for value in row.values()):
-                raise ValueError("expected four values")
-            bars.append(Bar(
-                datetime.fromisoformat(row["open_time"].strip()),
-                datetime.fromisoformat(row["close_time"].strip()),
-                Decimal(row["open"].strip()),
-                Decimal(row["close"].strip()),
-            ))
-        except (ValueError, DecimalException) as exc:
-            raise ValueError(f"CSV line {reader.line_num}: {exc}") from exc
-    return tuple(bars)
+from .bar_csv import read_bars
+from .ingest_cli import configure_ingest, run_ingest
+from .snapshots import load_snapshot, sha256
 
 
 def momentum(bar: Bar, previous: Bar | None) -> bool:
@@ -65,14 +42,19 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     backtest = commands.add_parser("backtest", help="run momentum and its passive benchmark")
-    backtest.add_argument("bars", type=Path, help="CSV with open_time, close_time, open, close")
+    source = backtest.add_mutually_exclusive_group(required=True)
+    source.add_argument("bars", type=Path, nargs="?", help="CSV with open_time, close_time, open, close")
+    source.add_argument("--snapshot", type=Path, help="verify and use a stored snapshot manifest")
     backtest.add_argument("--initial-cash", type=decimal_argument, default=Decimal("10000"))
     backtest.add_argument("--fee-bps", type=decimal_argument, required=True)
     backtest.add_argument("--slippage-bps", type=decimal_argument, required=True)
+    configure_ingest(commands.add_parser("ingest", help="validate and snapshot daily market data"))
 
     args = parser.parse_args(argv)
+    if args.command == "ingest":
+        return run_ingest(args)
     try:
-        raw = args.bars.read_bytes()
+        raw, snapshot_id = load_snapshot(args.snapshot) if args.snapshot else (args.bars.read_bytes(), None)
         bars = read_bars(raw)
         costs = Costs(args.fee_bps, args.slippage_bps)
         strategy = run_backtest(bars, momentum, initial_cash=args.initial_cash, costs=costs)
@@ -83,12 +65,14 @@ def main(argv: list[str] | None = None) -> int:
 
     report = {
         "schema_version": 1,
-        "bars_sha256": hashlib.sha256(raw).hexdigest(),
+        "bars_sha256": sha256(raw),
         "bar_count": len(bars),
         "initial_cash": args.initial_cash,
         "costs": asdict(costs),
         "strategy": {"name": "one_bar_momentum", **asdict(strategy)},
         "benchmark": {"name": "buy_and_hold", **asdict(benchmark)},
     }
+    if snapshot_id is not None:
+        report["snapshot_id"] = snapshot_id
     print(json.dumps(report, default=encode_value, indent=2))
     return 0
