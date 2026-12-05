@@ -64,6 +64,21 @@ strategy-lab backtest --snapshot data/snapshots/SNAPSHOT_ID.json \
   --fee-bps 10 --slippage-bps 5
 ~~~
 
+## Search strategy settings with walk-forward evaluation
+
+~~~sh
+strategy-lab walk-forward examples/synthetic_research_bars.csv \
+  --spec examples/strategy_search.json --fee-bps 10 --slippage-bps 5
+~~~
+
+The versioned JSON spec declares a hypothesis and a grid of integer lookbacks for each family. Supported close signals are momentum (above the close N bars ago), breakout (above all of the prior N closes), and mean reversion (below the average of the prior N closes). Each family uses the same long-or-cash execution model and fills at the next open. Use `--snapshot` in place of the CSV path to evaluate a verified market-data snapshot.
+
+1. Each rolling fold reserves a training window, an optional gap, and a subsequent test window. Training is split into chronological validation periods after a shared warmup. The gap stays out of parameter scoring. Earlier bars, including gap bars already observed by the decision time, can initialize a test signal.
+2. Every candidate is compared with buy-and-hold on the same scored bars and with the same costs. A candidate needs a positive median validation excess return and at least one validation fill. A strict majority of its neighborhood also needs to meet those conditions. The neighborhood includes the candidate and its immediate neighbors on the declared lookback grid.
+3. The eligible candidate with the highest neighborhood median advances to the test fold. Ties use the candidate’s own median, then rule name and shorter lookback. If no candidate qualifies, that test fold stays in cash. Each test fold begins with the same capital and open positions are marked at its final close. The report treats these as independent simulations.
+
+The report records input and spec hashes, all candidate attempts and rejection reasons, actual validation and test boundaries, and out-of-sample fills and equity. Incomplete trailing test windows are reported as unused bars. The synthetic example evaluates seven settings in each of four folds and selects a candidate twice. This is a discovery report. Statistical confirmation against a null and fresh data is a subsequent step.
+
 ## PR sequence
 
 | PR | Scope | Evaluation required for review |
@@ -84,7 +99,7 @@ Each PR should include its evaluation command, the expected outcome, and the obs
 python -m unittest discover -s tests -v
 ~~~
 
-The suite includes CLI evaluation on the synthetic ledger, deterministic output, invalid input handling, and a prefix replay that checks earlier results are independent of later bars. Ingestion tests cover the Binance timestamp transition, archive revisions and checksums, REST pagination, stock session coverage, and backtest verification of the normalized snapshot.
+The suite includes CLI evaluation on the synthetic ledger, deterministic output, invalid input handling, and a prefix replay that checks earlier results are independent of later bars. Ingestion tests cover the Binance timestamp transition, archive revisions and checksums, REST pagination, stock session coverage, and backtest verification of the normalized snapshot. The walk-forward tests alter test-period prices and check that only a deliberately contaminated selector changes its earlier choice.
 
 ### Research references
 
