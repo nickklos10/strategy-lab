@@ -129,6 +129,47 @@ For a stock job, use `source.type` of `stocks` and supply `bars`, `sessions`, `s
 
 The [Nightly research workflow](.github/workflows/nightly.yml) is configured for 4:17 a.m. Eastern time on GitHub Actions. It runs the public Binance example, restores and saves a checkpoint by UTC date, and posts the morning brief to the run summary. Failed stages get up to two retries. Manual workflow dispatch accepts the same cutoff date for recovery or backfill. Keep the store on a persistent POSIX filesystem for local scheduled runs and use the GitHub workflow’s public example for repository-hosted reports.
 
+## Paper trade confirmed candidates
+
+Set `PLAN` to a frozen plan with a completed confirmation, and `FIRST_OPEN` to the future session open where the paper campaign will begin. Enrollment creates one SQLite campaign for each passed candidate. Use `--candidate momentum:3` to select a single passed variant. Each campaign retains the frozen rule, costs, capital, market, and confirmation result digest.
+
+~~~sh
+strategy-lab paper enroll --plan "$PLAN" --start "$FIRST_OPEN"
+strategy-lab paper advance --campaign "$CAMPAIGN" --snapshot "$PAPER_SNAPSHOT"
+strategy-lab paper status --campaign "$CAMPAIGN" --details
+~~~
+
+The default shadow mode prices simulated fills at the next open using completed bars observed after enrollment. It uses the backtest’s fill model. The ledger records both the modeled execution time and when the source bars entered the campaign. The first snapshot needs earlier closes for warmup and must cover the exact enrolled open once scoring begins. Later snapshots must overlap the most recent recorded bar. Revised overlaps are rejected so the campaign keeps the prices it originally saw.
+
+To run this from a nightly profile, add a `paper` list with `plan`, `start`, `min_orders`, and a market `source` for each cohort. Use the same Binance or stock source shapes as discovery. Run the first slot before the configured open so it can enroll every confirmed pass. Subsequent slots advance the enrolled shadow campaigns and add their review status to the morning brief. Keep the nightly store persistent so the campaign database survives retries and restarts.
+
+For external reconciliation, enroll with `--mode external` and set `--feed` explicitly when the paper feed differs from confirmation. Initialize with the latest completed warmup bars by the first scored open. `paper advance` exposes one open intent with a stable ID, its signal price, and a buy budget or sell quantity. Use that ID when importing events from your paper account. External order submission is handled by the paper account operator. [Alpaca paper trading](https://docs.alpaca.markets/docs/paper-trading)
+
+~~~json
+[
+  {
+    "id": "provider-execution-1",
+    "order_id": "COPIED_ORDER_ID",
+    "kind": "fill",
+    "happened_at": "2026-01-06T14:31:00Z",
+    "quantity": "2.5",
+    "price": "100.25",
+    "fee": "0.10",
+    "terminal": false
+  }
+]
+~~~
+
+Import new events in execution order. A partial fill leaves its intent open. Set `terminal` for the last reported fill, or use a `canceled` or `rejected` event with the ID, order ID, and timestamp. Exact duplicate events are idempotent. Conflicting IDs, overdraws, and oversells roll back the batch.
+
+~~~sh
+strategy-lab paper import-events --campaign "$CAMPAIGN" provider-events.json
+strategy-lab paper reconcile --campaign "$CAMPAIGN" --cash "$PAPER_CASH" \
+  --units "$PAPER_UNITS" --as-of "$BALANCE_TIMESTAMP"
+~~~
+
+Review status requires 14 days of completed market observations, the configured minimum of completed filled orders across buys and sells, and a closed order ledger. External mode also requires a current, matching balance reconciliation for the isolated paper allocation. The report shows the feeds, fees, and modeled and observed execution costs. External shortfall uses the recorded signal close as its price reference. `ready_for_review` is the handoff for a human decision about any funded pilot.
+
 ## PR sequence
 
 | PR | Scope | Evaluation required for review |
