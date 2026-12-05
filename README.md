@@ -2,7 +2,7 @@
 
 Strategy Lab is a Python toolkit for researching trading strategies on stocks and crypto. The goal is to turn a strategy idea into a reproducible decision that accounts for trading costs, the number of ideas tested, and performance on fresh data.
 
-The CLI is the primary interface. Claude Code, Codex, Grok, or a person can propose strategies and read results. A scheduled worker will run the same Python engine and apply the promotion rules. An MCP adapter is planned so different agents can use the shared workflow.
+The CLI and nightly runner use the same Python engine for discovery, confirmation, and paper trading. Claude Code, Codex, and Grok can submit declarative strategies and read discovery results through the MCP adapter. The operator configures the datasets, costs, and research limits.
 
 ## Run the reference backtest
 
@@ -170,6 +170,64 @@ strategy-lab paper reconcile --campaign "$CAMPAIGN" --cash "$PAPER_CASH" \
 
 Review status requires 14 days of completed market observations, the configured minimum of completed filled orders across buys and sells, and a closed order ledger. External mode also requires a current, matching balance reconciliation for the isolated paper allocation. The report shows the feeds, fees, and modeled and observed execution costs. External shortfall uses the recorded signal close as its price reference. `ready_for_review` is the handoff for a human decision about any funded pilot.
 
+## Connect an agent through MCP
+
+~~~sh
+python -m pip install '.[statistics,mcp]'
+strategy-lab ingest binance BTCUSDT --start 2025-01-01 --end 2025-02-01 \
+  --store data/agent-discovery
+~~~
+
+Create `data/agent-discovery/catalog.json` next to that store’s `snapshots/` directory. Replace `APPROVED_SNAPSHOT_ID` with the ID printed by ingestion. Set the approval boundary to the latest close the agent may see. Keep confirmation and paper data in a separate store. The server loads only listed discovery snapshots and rejects an approved file if any of its bars extend beyond the declared boundary.
+
+~~~json
+{
+  "schema_version": 1,
+  "datasets": [{
+    "name": "BTCUSDT research",
+    "snapshot_id": "APPROVED_SNAPSHOT_ID",
+    "approved_through": "2025-02-01T00:00:00Z"
+  }],
+  "execution": {
+    "initial_cash": "10000",
+    "costs": {"fee_bps": "10", "slippage_bps": "5"}
+  },
+  "limits": {"max_bars": 2000, "max_trials": 1000, "max_signal_operations": 20000000}
+}
+~~~
+
+Call `list_discovery_datasets`, then send a grid shaped like [the search example](examples/strategy_search.json) to `submit_strategy_spec`. Call `start_discovery_run` with the approved snapshot ID and returned spec ID. `get_discovery_run` gives progress, the selected settings, and the report hash. `get_trial_page` returns the trial ledger by zero-based fold. An interrupted request can be resumed by calling `start_discovery_run` again with the same inputs. By default the server stores canonical proposal files in `mcp_state/specs/` beside the catalog. A proposal reviewed by the operator can be used as a later nightly job’s spec.
+
+### Local clients
+
+For Codex, add the following to its `config.toml`. Use paths for your installation and discovery store. [Codex MCP configuration](https://developers.openai.com/codex/mcp)
+
+~~~toml
+[mcp_servers.strategy_lab]
+command = "/absolute/path/to/.venv/bin/strategy-lab"
+args = ["mcp", "--catalog", "/absolute/path/to/data/agent-discovery/catalog.json"]
+~~~
+
+For Claude Code, register the same stdio command. [Claude Code MCP configuration](https://code.claude.com/docs/en/mcp)
+
+~~~sh
+claude mcp add --transport stdio strategy-lab -- /absolute/path/to/.venv/bin/strategy-lab \
+  mcp --catalog /absolute/path/to/data/agent-discovery/catalog.json
+~~~
+
+### Remote clients
+
+Set `STRATEGY_LAB_MCP_TOKEN` to a generated secret in the server’s environment. The HTTP server binds to loopback. For remote clients, terminate TLS at a reverse proxy that forwards `/mcp` to `127.0.0.1:8765` and preserves the public `Host` and `Authorization` headers. Share the token through the client’s secret configuration.
+
+~~~sh
+strategy-lab mcp --catalog data/agent-discovery/catalog.json --transport streamable-http \
+  --public-url https://research.example.com/mcp
+~~~
+
+- In Codex, use `url = "https://research.example.com/mcp"` and `bearer_token_env_var = "STRATEGY_LAB_MCP_TOKEN"` in the MCP server table. [Codex MCP configuration](https://developers.openai.com/codex/mcp)
+- In Claude Code, use an HTTP server entry in `.mcp.json` with `"type": "http"`, `"url": "https://research.example.com/mcp"`, and `"headers": {"Authorization": "Bearer ${STRATEGY_LAB_MCP_TOKEN}"}`. [Claude Code environment expansion](https://code.claude.com/docs/en/mcp#environment-variable-expansion-in-mcp-json)
+- In the Grok Responses API, use an MCP tool entry with `"type": "mcp"`, `"server_label": "strategy_lab"`, and `"server_url": "https://research.example.com/mcp"`. Set `"headers"` with an `Authorization` bearer header using the token from your application’s environment. [Grok remote MCP tools](https://docs.x.ai/docs/guides/tools/remote-mcp-tools)
+
 ## PR sequence
 
 | PR | Scope | Evaluation required for review |
@@ -187,7 +245,7 @@ Each PR should include its evaluation command, the expected outcome, and the obs
 ### Tests
 
 ~~~sh
-python -m pip install '.[statistics]'
+python -m pip install '.[statistics,mcp]'
 python -m unittest discover -s tests -v
 ~~~
 

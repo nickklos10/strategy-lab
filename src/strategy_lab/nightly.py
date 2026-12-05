@@ -5,7 +5,6 @@ import csv
 import json
 import re
 import sqlite3
-from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime, time, timezone
 from decimal import DecimalException
@@ -19,7 +18,7 @@ from .confirmation_plan import Plan, read_plan
 from .nightly_config import Job, NightlyConfig, read_config
 from .paper import advance as advance_paper
 from .paper import enroll as enroll_paper
-from .reports import discovery_report, report_bytes
+from .reports import discovery_report, report_bytes, summarize_discovery
 from .snapshots import put_immutable, sha256, verify_snapshot
 from .strategies import with_fields
 
@@ -79,29 +78,6 @@ def checked_digest(value: str) -> str:
     if not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{64}", value):
         raise ValueError("invalid nightly checkpoint digest")
     return value
-
-
-def summarize_discovery(report: dict) -> dict:
-    selection = set()
-    rejected = Counter()
-    trials = 0
-    for fold in report["folds"]:
-        if fold["selected"] is not None:
-            choice = fold["selected"]
-            selection.add((choice["rule"], choice["lookback"]))
-        for trial in fold["trials"]:
-            trials += 1
-            if trial["rejection"]:
-                rejected[trial["rejection"]] += 1
-    return {
-        "bar_count": report["bar_count"],
-        "spec_sha256": report["spec_sha256"],
-        "folds": len(report["folds"]),
-        "trials": trials,
-        "cash_folds": sum(fold["selected"] is None for fold in report["folds"]),
-        "rejections": dict(sorted(rejected.items())),
-        "selected": [{"rule": rule, "lookback": lookback} for rule, lookback in sorted(selection)],
-    }
 
 
 def run_discovery(
