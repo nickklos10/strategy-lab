@@ -12,6 +12,7 @@ dependencies = []
 
 [project.optional-dependencies]
 statistics = ["numpy>=1.26,<3"]
+mcp = ["mcp>=1.29,<2"]
 
 [project.scripts]
 strategy-lab = "strategy_lab.cli:main"

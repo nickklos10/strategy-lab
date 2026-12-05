@@ -12,6 +12,7 @@ from .backtest import Bar, Costs, run_backtest
 from .bar_csv import read_bars
 from .confirmation_cli import configure_confirmation, run_confirmation
 from .ingest_cli import configure_ingest, run_ingest
+from .mcp_cli import configure_mcp, mcp_main
 from .nightly_cli import configure_nightly, nightly_main
 from .paper_cli import configure_paper, paper_main
 from .reports import discovery_report, encode_value
@@ -53,6 +54,7 @@ def main(argv: list[str] | None = None) -> int:
     configure_confirmation(commands)
     configure_nightly(commands.add_parser("nightly", help="run a dated research slot and write its brief"))
     configure_paper(commands.add_parser("paper", help="track confirmed strategies in paper campaigns"))
+    configure_mcp(commands.add_parser("mcp", help="serve an approved discovery catalog to MCP clients"))
 
     args = parser.parse_args(argv)
     if args.command == "ingest":
@@ -63,6 +65,8 @@ def main(argv: list[str] | None = None) -> int:
         return nightly_main(args)
     if args.command == "paper":
         return paper_main(args)
+    if args.command == "mcp":
+        return mcp_main(args)
     try:
         raw, snapshot_id = load_snapshot(args.snapshot) if args.snapshot else (args.bars.read_bytes(), None)
         costs = Costs(args.fee_bps, args.slippage_bps)
