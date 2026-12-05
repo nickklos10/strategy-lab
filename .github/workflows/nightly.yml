@@ -1,0 +1,89 @@
+name: Nightly research
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+      timezone: America/New_York
+  workflow_dispatch:
+    inputs:
+      date:
+        description: UTC cutoff date (YYYY-MM-DD), defaults to today
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: strategy-lab-nightly
+  cancel-in-progress: false
+
+jobs:
+  discovery:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Resolve the UTC slot
+        id: slot
+        env:
+          REQUESTED_DATE: ${{ inputs.date }}
+        run: |
+          slot="${REQUESTED_DATE:-$(date -u +%F)}"
+          [[ "$slot" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
+          echo "date=$slot" >> "$GITHUB_OUTPUT"
+      - name: Restore the slot checkpoint
+        uses: actions/cache/restore@v5
+        with:
+          path: data/nightly
+          key: strategy-lab-nightly-${{ steps.slot.outputs.date }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: strategy-lab-nightly-${{ steps.slot.outputs.date }}-
+      - run: python -m pip install '.[statistics]'
+      - name: Build the morning brief
+        env:
+          SLOT_DATE: ${{ steps.slot.outputs.date }}
+        run: |
+          for attempt in 1 2 3; do
+            if strategy-lab nightly --config examples/nightly_config.json --date "$SLOT_DATE" --store data/nightly; then
+              exit 0
+            else
+              status=$?
+            fi
+            if [[ "$status" != 1 || "$attempt" = 3 ]]; then
+              exit "$status"
+            fi
+            sleep 30
+          done
+      - name: Save the slot checkpoint
+        if: ${{ always() && steps.slot.outcome == 'success' }}
+        uses: actions/cache/save@v5
+        with:
+          path: data/nightly
+          key: strategy-lab-nightly-${{ steps.slot.outputs.date }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Upload the run reports
+        if: ${{ always() && steps.slot.outcome == 'success' }}
+        id: reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: research-${{ steps.slot.outputs.date }}-attempt-${{ github.run_attempt }}
+          path: |
+            data/nightly/runs/strategy-lab-demo/${{ steps.slot.outputs.date }}/brief.md
+            data/nightly/runs/strategy-lab-demo/${{ steps.slot.outputs.date }}/manifest.json
+            data/nightly/runs/strategy-lab-demo/${{ steps.slot.outputs.date }}/jobs/*/*.json
+      - name: Show the morning brief
+        if: ${{ always() && steps.slot.outcome == 'success' }}
+        env:
+          SLOT_DATE: ${{ steps.slot.outputs.date }}
+          REPORT_URL: ${{ steps.reports.outputs.artifact-url }}
+        run: |
+          brief="data/nightly/runs/strategy-lab-demo/$SLOT_DATE/brief.md"
+          if test -f "$brief"; then
+            cat "$brief" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if test -n "$REPORT_URL"; then
+            printf '\n[Download the run reports](%s)\n' "$REPORT_URL" >> "$GITHUB_STEP_SUMMARY"
+          fi

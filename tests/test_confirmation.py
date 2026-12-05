@@ -126,20 +126,19 @@ class ConfirmationTest(unittest.TestCase):
         self.assertEqual(plan.policy, POLICY)
         self.assertEqual(plan.costs.fee_bps, Decimal(10))
         holdout = self.make_holdout(extra=2)
-        args = argparse.Namespace(plan=plan_path, snapshot=holdout.manifest)
         with self.assertRaisesRegex(ValueError, "must finish"):
-            confirm_report(args, self.end - timedelta(seconds=1))
+            confirm_report(plan_path, holdout.manifest, self.end - timedelta(seconds=1))
         self.assertFalse((self.store / "confirmation_results").exists())
 
-        first = confirm_report(args, self.end)
+        first = confirm_report(plan_path, holdout.manifest, self.end)
         self.assertEqual(first["observation_count"], 60)
         self.assertEqual(first["confirmation_feed"], "rest")
         self.assertEqual(len(first["candidates"]), 2)
         self.assertEqual(len(first["family_tests"]), 2)
-        self.assertEqual(first, confirm_report(args, self.end + timedelta(days=1)))
+        self.assertEqual(first, confirm_report(plan_path, holdout.manifest, self.end + timedelta(days=1)))
         revised = self.make_holdout(price_offset=1)
         with self.assertRaisesRegex(ValueError, "already recorded"):
-            confirm_report(argparse.Namespace(plan=plan_path, snapshot=revised.manifest), self.end)
+            confirm_report(plan_path, revised.manifest, self.end)
 
     def test_plan_rejects_mismatched_discovery_and_late_freeze(self):
         report = self.report_path.read_bytes()
