@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Context, Decimal, ROUND_HALF_EVEN, localcontext
+from itertools import chain
 from typing import Literal
 
 ZERO = Decimal("0")
@@ -75,14 +76,20 @@ class Result:
 CloseSignal = Callable[[Bar, Bar | None], bool]
 
 
+def check_bar_order(previous: Bar, current: Bar) -> None:
+    if current.open_time < previous.close_time:
+        raise ValueError("bars must be chronological and non-overlapping")
+
+
 def run_backtest(
     bars: Iterable[Bar],
     signal: CloseSignal,
     *,
     initial_cash: Decimal,
     costs: Costs,
+    warmup: Iterable[Bar] = (),
 ) -> Result:
-    """Apply a close signal at the next supplied bar's open and mark at close."""
+    """Fill at the next open. Warmup updates the signal without trading or marking equity."""
     if not initial_cash.is_finite() or initial_cash <= ZERO:
         raise ValueError("initial cash must be finite and greater than zero")
 
@@ -96,10 +103,16 @@ def run_backtest(
         previous: Bar | None = None
         target_long = False
 
-        for bar in bars:
+        timeline = chain(((bar, False) for bar in warmup), ((bar, True) for bar in bars))
+        for bar, scored in timeline:
             if previous is not None:
-                if bar.open_time < previous.close_time:
-                    raise ValueError("bars must be chronological and non-overlapping")
+                check_bar_order(previous, bar)
+            if not scored:
+                target_long = signal(bar, previous)
+                previous = bar
+                continue
+
+            if previous is not None:
                 if target_long and quantity == ZERO:
                     price = bar.open_price * (ONE + slippage)
                     notional = cash / (ONE + fee_rate)
