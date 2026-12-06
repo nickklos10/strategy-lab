@@ -30,7 +30,13 @@ Open `runs/discovery.json` to see 28 trials across four test windows. The report
 
 ## Use real market data
 
-**Crypto.** Download completed Binance Spot daily bars from its public archive or add `--source rest` for the market-data API. The date range uses UTC and excludes the end date. No API key is needed for public market data. [Binance archive](https://github.com/binance/binance-public-data) · [Binance public API](https://developers.binance.com/docs/binance-spot-api-docs/faqs/market_data_only)
+**Coinbase spot.** Use the exact Coinbase Advanced product you intend to trade, such as `BTC-USD`. The importer downloads completed UTC daily candles through the public API. The end date is exclusive. Public market data needs no credentials. [Coinbase candles API](https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/rest-api/public/get-public-product-candles)
+
+~~~sh
+strategy-lab ingest coinbase BTC-USD --start 2025-01-01 --end 2026-01-01
+~~~
+
+**Binance spot.** Download completed daily bars from the public archive or add `--source rest` for the market-data API. [Binance archive](https://github.com/binance/binance-public-data) · [Binance public API](https://developers.binance.com/docs/binance-spot-api-docs/faqs/market_data_only)
 
 ~~~sh
 strategy-lab ingest binance BTCUSDT --start 2025-01-01 --end 2025-02-01
@@ -72,6 +78,12 @@ Confirmation reports the net edge per session, adjusted p-values, uncertainty bo
 
 Set `FIRST_PAPER_OPEN` to a future session open. Use the campaign path printed by enrollment. Shadow campaigns price simulated fills with the backtest model. External campaigns use `--mode external`, `paper import-events`, and `paper reconcile` to track partial fills, fees, and balances from your paper account. Both modes expose the recorded positions, costs, and review status.
 
+## Review for manual trading on Coinbase
+
+Keep discovery, fresh confirmation, and paper trading on the same Coinbase spot pair. Before freezing a plan, set the fee assumption for the order style and fee tier you expect to use, and allow for spread and slippage. A Binance result needs its own Coinbase validation before it can inform a Coinbase trade. [Coinbase Advanced fees](https://help.coinbase.com/en/coinbase/trading-and-funding/advanced-trade/advanced-trade-fees)
+
+Agents can run discovery against an approved dataset through MCP. The operator controls confirmation and paper trading through the CLI and shares the resulting reports with the team for review. Once a paper campaign reaches `ready_for_review`, the operator checks the current signal, quote, fees, and intended size, then decides whether to enter the order manually in Coinbase Advanced. Daily shadow fills are simulated at the next bar open. Use paper results to check what happens when an operator can act at a different time.
+
 ## Run nightly research
 
 ~~~sh
@@ -79,6 +91,8 @@ strategy-lab nightly --config examples/nightly_config.json --date 2026-01-01 --s
 ~~~
 
 The [example profile](examples/nightly_config.json) downloads a year of BTCUSDT data and runs a fixed strategy grid. The runner writes a JSON manifest and Markdown brief covering selections, rejections, data failures, and any configured confirmation or paper campaigns. Retry the same UTC date to resume from the saved checkpoints.
+
+For Coinbase, use `--config examples/coinbase_nightly_config.json`. Its capital and cost settings illustrate how to configure a research run. Set your own assumptions before relying on a report. [Coinbase profile](examples/coinbase_nightly_config.json)
 
 The [GitHub Actions workflow](.github/workflows/nightly.yml) is configured for **4:17 a.m. Eastern**. It posts the brief to the run summary and stores the reports as an artifact. Manual runs take a UTC cutoff date for backfills or recovery. [GitHub Actions scheduling](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 

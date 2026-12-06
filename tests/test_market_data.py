@@ -15,6 +15,8 @@ from zipfile import ZipFile
 
 from strategy_lab.bar_csv import read_bars
 from strategy_lab.binance import ARCHIVE_URL, ingest_binance
+from strategy_lab.coinbase import PRODUCTS_URL, ingest_coinbase
+from strategy_lab.snapshots import verify_snapshot
 from strategy_lab.stocks import import_stock_csv
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -160,6 +162,73 @@ class MarketDataTest(unittest.TestCase):
                     as_of=datetime(2025, 1, 4, tzinfo=UTC),
                     fetch=lambda _url: json.dumps(rows).encode(),
                 )
+        self.assertFalse(self.store.exists())
+
+    def test_coinbase_pages_reverse_order_candles_and_keeps_raw_responses(self):
+        start = date(2025, 1, 1)
+        as_of = datetime(2025, 1, 4, 12, tzinfo=UTC)
+        requests = {}
+
+        def fetch(url):
+            if url == f"{PRODUCTS_URL}/BTC-USD":
+                return b'{"product_id":"BTC-USD","product_type":"SPOT"}'
+            query = parse_qs(urlparse(url).query)
+            first = int(query["start"][0])
+            end = int(query["end"][0]) + 1
+            self.assertEqual(query["granularity"], ["ONE_DAY"])
+            candles = [
+                {"start": str(ts), "open": "100.001", "close": "100.002"}
+                for ts in reversed(range(first, end, 86400))
+            ]
+            if end == int(as_of.replace(hour=0).timestamp()):
+                candles.insert(0, {"start": str(end), "open": "100", "close": "100"})
+            requests[url] = json.dumps({"candles": candles}).encode()
+            return requests[url]
+
+        with patch("strategy_lab.coinbase.PAGE_DAYS", 2):
+            snapshot = ingest_coinbase("BTC-USD", start, date(2025, 1, 5), self.store, as_of=as_of, fetch=fetch)
+        first, second = (parse_qs(urlparse(url).query) for url in requests)
+        self.assertEqual(int(first["end"][0]) + 1, int(second["start"][0]))
+        self.assertEqual(snapshot.bar_count, 3)
+        verified = verify_snapshot(snapshot.manifest)
+        self.assertEqual(verified.market["venue"], "coinbase_spot")
+        self.assertEqual(verified.market["symbol"], "BTC-USD")
+        bars = read_bars(verified.raw_bars)
+        self.assertEqual([bar.open_time.day for bar in bars], [1, 2, 3])
+        self.assertEqual(str(bars[0].open_price), "100.001")
+        for source in json.loads(snapshot.manifest.read_bytes())["sources"]:
+            self.assertEqual((self.store / source["object"]).read_bytes(), requests[source["locator"]])
+
+    def test_coinbase_rejects_incomplete_coverage_or_protected_data(self):
+        day = date(2025, 1, 1)
+        end = date(2025, 1, 2)
+        first = {"start": str(timegm(day.timetuple())), "open": "100", "close": "101"}
+        protected = {**first, "start": str(timegm(end.timetuple()))}
+        as_of = datetime(2025, 1, 2, tzinfo=UTC)
+        for candles, boundary, error in (
+            ([], None, "missing 1 expected"),
+            ([first, first], None, "duplicate bar"),
+            ([first, protected], as_of, "protected confirmation"),
+        ):
+            def fetch(url):
+                if url.endswith("/BTC-USD"):
+                    return b'{"product_id":"BTC-USD","product_type":"SPOT"}'
+                return json.dumps({"candles": candles}).encode()
+
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                ingest_coinbase("BTC-USD", day, end, self.store, as_of=as_of, fetch=fetch, protect_from=boundary)
+        self.assertFalse(self.store.exists())
+
+    def test_coinbase_product_type_must_be_spot(self):
+        def fetch(url):
+            self.assertEqual(url, f"{PRODUCTS_URL}/BTC-PERP")
+            return b'{"product_id":"BTC-PERP","product_type":"FUTURE"}'
+
+        with self.assertRaisesRegex(ValueError, "requested spot product"):
+            ingest_coinbase(
+                "BTC-PERP", date(2025, 1, 1), date(2025, 1, 2), self.store,
+                as_of=datetime(2025, 1, 3, tzinfo=UTC), fetch=fetch,
+            )
         self.assertFalse(self.store.exists())
 
     def test_stock_schedule_handles_early_close_gap_and_unclosed_session(self):
