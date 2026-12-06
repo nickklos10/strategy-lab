@@ -133,6 +133,20 @@ claude mcp add --transport stdio --scope project strategy_lab -- "$SERVER" mcp -
 
 Open a new session in the checkout. Approve the project MCP server if prompted. Try asking **“List the Strategy Lab discovery datasets. Run a walk-forward test using `examples/nightly_search.json` and summarize the candidates and rejections.”** Agents can also list or fetch the paper reviews you explicitly publish. The review directory starts empty. [Codex MCP setup](https://developers.openai.com/codex/mcp) · [Claude Code MCP setup](https://code.claude.com/docs/en/mcp)
 
+### Keep Codex in sync with GitHub
+
+On macOS or Linux with Git and `uv` installed, register the update launcher in place of the direct Codex command above. Keep the launcher beside the catalog so changing branches does not remove it. [Install uv](https://docs.astral.sh/uv/getting-started/installation/)
+
+~~~sh
+RUNTIME="$(dirname "$CATALOG")/codex-mcp-runtime"
+mkdir -p "$RUNTIME"
+cp scripts/codex_mcp.py "$RUNTIME/launcher.py"
+codex mcp add strategy_lab -- "$PWD/.venv/bin/python" "$RUNTIME/launcher.py" \
+  --uv "$(command -v uv)" --catalog "$CATALOG" --paper-reviews "$REVIEWS"
+~~~
+
+Set `startup_timeout_sec = 90` in the `[mcp_servers.strategy_lab]` section of your Codex `config.toml` to allow time for installation. Each new MCP process checks GitHub `main`, installs the exact commit into a separate cache, and verifies that it can load the local catalog. If an update fails, the launcher uses the last working cached version or the installed checkout. An open Codex session keeps its current server version until it reconnects. Your catalog, research runs, and paper reviews stay in their existing directories.
+
 **Grok and remote clients** connect over Streamable HTTP. Set a random `STRATEGY_LAB_MCP_TOKEN` of at least 32 characters, start the local server with the command below, and route the public HTTPS endpoint to its loopback listener through a TLS reverse proxy. Forward the public `Host` and bearer `Authorization` headers. [Grok remote MCP setup](https://docs.x.ai/docs/guides/tools/remote-mcp-tools)
 
 ~~~sh

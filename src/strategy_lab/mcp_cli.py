@@ -20,6 +20,7 @@ def configure_mcp(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--catalog", type=Path, required=True, help="operator-approved discovery catalog")
     parser.add_argument("--state", type=Path, help="durable service state, defaults to mcp_state beside the catalog")
     parser.add_argument("--paper-reviews", type=Path, help="optional directory of operator-published paper reports")
+    parser.add_argument("--check", action="store_true", help="verify the MCP installation and catalog, then exit")
     parser.add_argument("--transport", choices=("stdio", "streamable-http"), default="stdio")
     parser.add_argument("--port", type=int, default=8765, help="loopback HTTP port")
     parser.add_argument("--public-url", help="optional HTTPS /mcp endpoint forwarded by a TLS reverse proxy")
@@ -38,6 +39,8 @@ def mcp_main(args: argparse.Namespace) -> int:
         if not 1 <= args.port <= 65535:
             raise ValueError("MCP port must be between 1 and 65535")
         catalog = read_catalog(args.catalog)
+        if args.check:
+            return 0
         service = Discovery(catalog, args.state or args.catalog.parent / "mcp_state")
         try:
             serve(
