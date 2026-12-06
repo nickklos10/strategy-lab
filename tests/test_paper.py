@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -120,6 +121,60 @@ class PaperTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "completed bars"):
             advance(campaign, self.snapshot(6), now=START + 5 * DAY)
         self.assertEqual(first, status(campaign))
+
+    def test_manual_shadow_uses_same_session_quotes_and_preserves_skips(self):
+        market = {**MARKET, "asset_class": "crypto", "venue": "coinbase_spot", "symbol": "BTC-USD"}
+        self.plan = replace(self.plan, market=market)
+        self.plan_path = save_plan(self.plan, self.root)
+        receipt = json.loads(self.receipt.read_bytes())
+        receipt["plan_id"] = self.plan_path.stem
+        self.receipt.with_name(self.plan_path.name).write_text(json.dumps(receipt), encoding="utf-8")
+        campaign = self.register("manual-shadow")
+        snapshot = save_snapshot(self.root, self.bars(14), market=market, coverage={}, sources=[]).manifest
+
+        def entry(day, *, skip=False):
+            opened = START + day * DAY
+            return {"session_open": opened.isoformat(), "quote": None if skip else {
+                "observed_at": (opened + timedelta(hours=15)).isoformat(), "bid": "109", "ask": "111",
+            }}
+
+        def payload(entries):
+            return json.dumps({"product": "BTC-USD", "sessions": entries}).encode()
+
+        entries = [entry(i, skip=i == 0) for i in range(14)]
+        for data in (payload(entries[1:]), payload([*entries[:-1], {
+            **entries[-1], "quote": {**entries[-1]["quote"], "observed_at": (START + 14 * DAY).isoformat()},
+        }])):
+            with self.assertRaisesRegex(ValueError, "record a quote|within its execution session"):
+                advance(campaign, snapshot, now=START + 14 * DAY, quotes=data)
+            self.assertEqual(status(campaign)["scored_bars"], 0)
+
+        valid = payload(entries)
+        report = advance(campaign, snapshot, now=START + 14 * DAY, quotes=valid)
+        self.assertEqual(report["state"], "ready_for_review")
+        self.assertEqual((report["quoted_sessions"], report["skipped_sessions"]), (13, 1))
+        self.assertEqual(report["execution_reference"], "quote_midpoint")
+        detail = status(campaign, details=True)
+        self.assertEqual(detail["orders"][0]["reference_price"], "110")
+        self.assertEqual(Decimal(detail["events"][0]["price"]), Decimal("111.0555"))
+        self.assertEqual(detail["events"][0]["happened_at"], entries[1]["quote"]["observed_at"])
+        self.assertEqual(Decimal(detail["events"][1]["price"]), Decimal("108.9455"))
+        self.assertEqual(report, advance(campaign, snapshot, now=START + 15 * DAY, quotes=valid))
+        with self.assertRaisesRegex(ValueError, "revised"):
+            advance(campaign, snapshot, now=START + 15 * DAY, quotes=payload([entry(0)]))
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(main([
+                "paper", "publish-review", "--campaign", str(campaign), "--store", str(self.root / "reviews"),
+            ]), 0)
+        result = json.loads(output.getvalue())
+        published = json.loads(Path(result["path"]).read_bytes())
+        self.assertEqual(published["last_scored_close"], (START + 14 * DAY).isoformat())
+        self.assertEqual(published["last_paper_fill"]["quantity"], detail["events"][-1]["quantity"])
+        self.assertIn(published["strategy_target_at_last_close"], {"long", "cash"})
+        self.assertNotIn("events", published)
+        self.assertNotIn("orders", published)
 
     def test_external_partials_are_atomic_idempotent_and_reconciled(self):
         campaign = self.register("external", feed="alpaca-iex")

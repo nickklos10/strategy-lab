@@ -22,6 +22,9 @@ CREATE TABLE IF NOT EXISTS bars (
     open_price TEXT NOT NULL, close_price TEXT NOT NULL,
     observed_at TEXT NOT NULL, snapshot_id TEXT NOT NULL, scored INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS manual_sessions (
+    opened_at TEXT PRIMARY KEY REFERENCES bars(opened_at), payload BLOB
+);
 CREATE TABLE IF NOT EXISTS orders (
     id TEXT PRIMARY KEY, side TEXT NOT NULL, decision_at TEXT NOT NULL, issued_at TEXT NOT NULL,
     reference_price TEXT NOT NULL, budget TEXT NOT NULL, units TEXT NOT NULL, status TEXT NOT NULL

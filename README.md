@@ -82,7 +82,24 @@ Set `FIRST_PAPER_OPEN` to a future session open. Use the campaign path printed b
 
 Keep discovery, fresh confirmation, and paper trading on the same Coinbase spot pair. Before freezing a plan, set the fee assumption for the order style and fee tier you expect to use, and allow for spread and slippage. A Binance result needs its own Coinbase validation before it can inform a Coinbase trade. [Coinbase Advanced fees](https://help.coinbase.com/en/coinbase/trading-and-funding/advanced-trade/advanced-trade-fees)
 
-Agents can run discovery against an approved dataset through MCP. The operator controls confirmation and paper trading through the CLI and shares the resulting reports with the team for review. Once a paper campaign reaches `ready_for_review`, the operator checks the current signal, quote, fees, and intended size, then decides whether to enter the order manually in Coinbase Advanced. Daily shadow fills are simulated at the next bar open. Use paper results to check what happens when an operator can act at a different time.
+Use `--mode manual-shadow` when enrolling a confirmed Coinbase strategy to simulate trading at the times you could place an order. Record the best bid and ask when you'd be available to trade and use `"quote": null` for a skipped session. `session_open` identifies the UTC daily candle, and `observed_at` is the timestamp of the price observation. Capture these entries as they happen.
+
+~~~json
+{
+  "product": "BTC-USD",
+  "sessions": [
+    {"session_open": "2027-03-08T00:00:00Z", "quote": {"observed_at": "2027-03-08T13:30:00Z", "bid": "80000.00", "ask": "80000.50"}},
+    {"session_open": "2027-03-09T00:00:00Z", "quote": null}
+  ]
+}
+~~~
+
+~~~sh
+strategy-lab paper advance --campaign "$CAMPAIGN" --snapshot "$PAPER_SNAPSHOT" --quotes quotes.json
+strategy-lab paper publish-review --campaign "$CAMPAIGN" --store data/paper-reviews
+~~~
+
+The previous daily close sets the strategy target. The simulator prices buys at the recorded ask and sells at the bid, then applies modeled fees and slippage. A skip leaves the simulated position as it was. The published report includes the last scored close, the strategy target at that close, the most recent simulated fill, and any blockers. After `ready_for_review`, use a fresh Coinbase quote and check your actual position, fees, and order size before deciding whether to place the order yourself in Coinbase Advanced.
 
 ## Run nightly research
 
@@ -98,20 +115,23 @@ The [GitHub Actions workflow](.github/workflows/nightly.yml) is configured for *
 
 ## Connect an agent
 
-Install the MCP extra with `python -m pip install '.[mcp]'`. The adapter lets agents list approved discovery snapshots, submit strategy grids, start bounded runs, and read their trial reports. Set costs, search limits, and the latest approved bar in the catalog. Keep confirmation and paper snapshots in a separate store.
+Codex and Claude Code can use the same local MCP server. Start with a verified **discovery snapshot** from ingestion. Set `DISCOVERY_SNAPSHOT` to its manifest path and choose the fees and slippage for your research. Keep confirmation and paper snapshots in a separate store.
 
-Create a `catalog.json` beside your discovery store’s `snapshots/` directory and replace `SNAPSHOT_ID` with the ID printed by ingestion.
-
-~~~json
-{
-  "schema_version": 1,
-  "datasets": [{"name": "BTCUSDT", "snapshot_id": "SNAPSHOT_ID", "approved_through": "2025-02-01T00:00:00Z"}],
-  "execution": {"initial_cash": "10000", "costs": {"fee_bps": "10", "slippage_bps": "5"}},
-  "limits": {"max_bars": 2000, "max_trials": 1000, "max_signal_operations": 20000000}
-}
+~~~sh
+python -m pip install '.[statistics,mcp]'
+strategy-lab mcp-init --snapshot "$DISCOVERY_SNAPSHOT" --fee-bps 60 --slippage-bps 5
 ~~~
 
-**Codex and Claude Code** can start the server over stdio. Register `strategy-lab mcp --catalog /absolute/path/to/catalog.json` as the local MCP command. Use the full path to `strategy-lab` if it is installed in a virtual environment. [Codex setup](https://developers.openai.com/codex/mcp) · [Claude Code setup](https://code.claude.com/docs/en/mcp)
+Set `CATALOG` to the absolute `catalog.json` path printed by `mcp-init`. Run these commands from the checkout after activating `.venv`.
+
+~~~sh
+SERVER="$(command -v strategy-lab)"
+REVIEWS="$PWD/data/paper-reviews"
+codex mcp add strategy_lab -- "$SERVER" mcp --catalog "$CATALOG" --paper-reviews "$REVIEWS"
+claude mcp add --transport stdio --scope project strategy_lab -- "$SERVER" mcp --catalog "$CATALOG" --paper-reviews "$REVIEWS"
+~~~
+
+Open a new session in the checkout. Approve the project MCP server if prompted. Try asking **“List the Strategy Lab discovery datasets. Run a walk-forward test using `examples/nightly_search.json` and summarize the candidates and rejections.”** Agents can also list or fetch the paper reviews you explicitly publish. The review directory starts empty. [Codex MCP setup](https://developers.openai.com/codex/mcp) · [Claude Code MCP setup](https://code.claude.com/docs/en/mcp)
 
 **Grok and remote clients** connect over Streamable HTTP. Set a random `STRATEGY_LAB_MCP_TOKEN` of at least 32 characters, start the local server with the command below, and route the public HTTPS endpoint to its loopback listener through a TLS reverse proxy. Forward the public `Host` and bearer `Authorization` headers. [Grok remote MCP setup](https://docs.x.ai/docs/guides/tools/remote-mcp-tools)
 
