@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "name": "coinbase-research",
+  "jobs": [
+    {
+      "name": "btc-usd",
+      "spec": "nightly_search.json",
+      "initial_cash": "10000",
+      "costs": {"fee_bps": "60", "slippage_bps": "5"},
+      "source": {"type": "coinbase", "symbol": "BTC-USD", "days": 365}
+    }
+  ],
+  "confirmations": []
+}

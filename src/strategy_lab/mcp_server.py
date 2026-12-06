@@ -1,6 +1,7 @@
 """MCP transport for the restricted discovery service."""
 
 from hmac import compare_digest
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -12,6 +13,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .mcp_discovery import Discovery
+from .paper_review import get_review, list_reviews
 
 READ = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 WRITE = ToolAnnotations(
@@ -36,12 +38,14 @@ def transport_security(port: int, public_url: str | None) -> TransportSecuritySe
     return TransportSecuritySettings(allowed_hosts=hosts, allowed_origins=origins)
 
 
-def build_server(service: Discovery, security: TransportSecuritySettings | None = None) -> FastMCP:
+def build_server(service: Discovery, security: TransportSecuritySettings | None = None,
+                 paper_reviews: Path | None = None) -> FastMCP:
     mcp = FastMCP(
         "Strategy Lab",
         instructions=(
             "Use approved discovery snapshots and declarative strategy specifications. "
-            "Discovery reports are exploratory. See the standalone workflow for confirmation and paper campaigns."
+            "Discovery reports are exploratory. Published paper reviews describe historical simulation. "
+            "Use the standalone workflow for confirmation and paper campaigns."
         ),
         stateless_http=True,
         json_response=True,
@@ -76,6 +80,17 @@ def build_server(service: Discovery, security: TransportSecuritySettings | None 
         """Read a page of up to 50 candidate trials for a zero-based fold in a completed run."""
         return service.trials(run_id, fold, offset, limit)
 
+    if paper_reviews is not None:
+        @mcp.tool(annotations=READ, structured_output=True)
+        def list_paper_reviews(offset: int = 0, limit: int = 20) -> dict[str, Any]:
+            """List operator-published paper summaries. Use next_offset for additional pages."""
+            return list_reviews(paper_reviews, offset, limit)
+
+        @mcp.tool(annotations=READ, structured_output=True)
+        def get_paper_review(review_id: str) -> dict[str, Any]:
+            """Read one published historical paper report, including its data cutoff and review blockers."""
+            return get_review(paper_reviews, review_id)
+
     return mcp
 
 
@@ -102,12 +117,13 @@ class StaticBearer:
         await self.app(scope, receive, send)
 
 
-def serve(service: Discovery, *, transport: str, port: int, public_url: str | None, token: str) -> None:
+def serve(service: Discovery, *, transport: str, port: int, public_url: str | None, token: str,
+          paper_reviews: Path | None = None) -> None:
     if transport == "stdio":
         if public_url is not None:
             raise ValueError("a public URL applies only to streamable HTTP")
-        build_server(service).run(transport="stdio")
+        build_server(service, paper_reviews=paper_reviews).run(transport="stdio")
     else:
         security = transport_security(port, public_url)
-        app = StaticBearer(build_server(service, security).streamable_http_app(), token)
+        app = StaticBearer(build_server(service, security, paper_reviews).streamable_http_app(), token)
         uvicorn.run(app, host="127.0.0.1", port=port, proxy_headers=False)

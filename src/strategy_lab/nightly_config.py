@@ -6,9 +6,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import ClassVar
 
 from .binance import ingest_binance
 from .bar_csv import utc_timestamp
+from .coinbase import FEED as COINBASE_FEED, ingest_coinbase, market_metadata as coinbase_market
 from .confirmation_plan import parse_costs
 from .backtest import Costs
 from .snapshots import Snapshot
@@ -37,6 +39,23 @@ class BinanceSource:
 
 
 @dataclass(frozen=True)
+class CoinbaseSource:
+    symbol: str
+    days: int
+    feed: ClassVar[str] = COINBASE_FEED
+
+    def market(self) -> dict[str, str]:
+        return coinbase_market(self.symbol)
+
+    def acquire(self, _root: Path, store: Path, cutoff: datetime, protect_from: datetime | None) -> Snapshot:
+        day = cutoff.date()
+        return ingest_coinbase(
+            self.symbol, day - timedelta(days=self.days), day, store,
+            as_of=cutoff, protect_from=protect_from,
+        )
+
+
+@dataclass(frozen=True)
 class StockSource:
     symbol: str
     feed: str
@@ -57,13 +76,16 @@ class StockSource:
         )
 
 
+MarketSource = BinanceSource | CoinbaseSource | StockSource
+
+
 @dataclass(frozen=True)
 class Job:
     name: str
     spec: str
     initial_cash: Decimal
     costs: Costs
-    source: BinanceSource | StockSource
+    source: MarketSource
 
 
 @dataclass(frozen=True)
@@ -76,7 +98,7 @@ class Confirmation:
 class PaperJob:
     plan: str
     start: datetime
-    source: BinanceSource | StockSource
+    source: MarketSource
     min_orders: int
 
 
@@ -101,7 +123,7 @@ def slug(value: object, label: str) -> str:
     return name
 
 
-def read_source(raw: object) -> BinanceSource | StockSource:
+def read_source(raw: object) -> MarketSource:
     if not isinstance(raw, dict):
         raise ValueError("market source must be an object")
     if raw.get("type") == "binance":
@@ -109,10 +131,15 @@ def read_source(raw: object) -> BinanceSource | StockSource:
         if type(data["days"]) is not int or data["days"] < 1 or data["feed"] not in ("archive", "rest"):
             raise ValueError("Binance source needs positive days and an archive or rest feed")
         return BinanceSource(required_text(data["symbol"], "Binance symbol"), data["feed"], data["days"])
+    if raw.get("type") == "coinbase":
+        data = with_fields(raw, {"type", "symbol", "days"}, "Coinbase source")
+        if type(data["days"]) is not int or data["days"] < 1:
+            raise ValueError("Coinbase source needs positive days")
+        return CoinbaseSource(required_text(data["symbol"], "Coinbase product"), data["days"])
     if raw.get("type") == "stocks":
         data = with_fields(raw, {"type", "symbol", "feed", "adjustment", "bars", "sessions"}, "stock source")
         return StockSource(**{key: required_text(value, key) for key, value in data.items() if key != "type"})
-    raise ValueError("market source type must be binance or stocks")
+    raise ValueError("market source type must be binance, coinbase, or stocks")
 
 
 def read_config(payload: bytes) -> NightlyConfig:
