@@ -86,21 +86,30 @@ def model_fill(
     cash: Decimal, quantity: Decimal, costs: Costs,
 ) -> Fill:
     """Price a full position change at the next open with the reference cost model."""
+    return model_fill_at_price(
+        side, previous.close_time, current.open_time, current.open_price,
+        cash=cash, quantity=quantity, costs=costs,
+    )
+
+
+def model_fill_at_price(
+    side: Literal["buy", "sell"], decision: datetime, execution: datetime, reference: Decimal, *,
+    cash: Decimal, quantity: Decimal, costs: Costs,
+) -> Fill:
     fee_rate = costs.fee_bps / BASIS_POINTS
     slippage = costs.slippage_bps / BASIS_POINTS
     if side == "buy":
-        price = current.open_price * (ONE + slippage)
+        price = reference * (ONE + slippage)
         notional = cash / (ONE + fee_rate)
         fee = cash - notional
         quantity = notional / price
         cash_after = ZERO
     else:
-        price = current.open_price * (ONE - slippage)
+        price = reference * (ONE - slippage)
         notional = quantity * price
         fee = notional * fee_rate
         cash_after = cash + notional - fee
-    return Fill(side, previous.close_time, current.open_time, current.open_price,
-                price, quantity, notional, fee, cash_after)
+    return Fill(side, decision, execution, reference, price, quantity, notional, fee, cash_after)
 
 
 def run_backtest(

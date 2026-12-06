@@ -72,6 +72,22 @@ class CatalogAndWorkerTest(MCPFixture, unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "approved time boundary"):
             read_catalog(self.catalog_path)
 
+    def test_initializer_approves_one_snapshot_without_overwriting_catalog(self):
+        self.catalog_path.unlink()
+        args = ["mcp-init", "--snapshot", str(self.approved.manifest), "--fee-bps", "60", "--slippage-bps", "5"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(args), 0)
+        catalog = read_catalog(self.catalog_path)
+        self.assertEqual(list(catalog.datasets), [self.approved.snapshot_id])
+        dataset = catalog.datasets[self.approved.snapshot_id]
+        self.assertEqual(dataset.approved_through, dataset.last_close)
+        original = self.catalog_path.read_bytes()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(args), 0)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(main([*args[:-1], "10"]), 2)
+        self.assertEqual(self.catalog_path.read_bytes(), original)
+
     def test_budget_refusal_leaves_no_run(self):
         self.data["limits"]["max_trials"] = 27
         self.catalog_path.write_text(json.dumps(self.data), encoding="utf-8")
@@ -117,7 +133,16 @@ class CatalogAndWorkerTest(MCPFixture, unittest.TestCase):
 class MCPTransportTest(MCPFixture, unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.prepare()
-        self.args = ["-m", "strategy_lab", "mcp", "--catalog", str(self.catalog_path)]
+        reviews = self.root / "reviews"
+        reviews.mkdir()
+        report = json.dumps({
+            "schema_version": 1, "kind": "paper_review", "campaign_id": "sample",
+            "market": {"symbol": "BTC-USD"}, "candidate": {"rule": "momentum", "lookback": 1},
+            "state": "observing", "last_scored_close": "2025-01-01T00:00:00+00:00",
+        }).encode()
+        self.review_id = hashlib.sha256(report).hexdigest()
+        (reviews / f"{self.review_id}.json").write_bytes(report)
+        self.args = ["-m", "strategy_lab", "mcp", "--catalog", str(self.catalog_path), "--paper-reviews", str(reviews)]
 
     async def call(self, session, name, **args):
         result = await session.call_tool(name, args)
@@ -129,8 +154,18 @@ class MCPTransportTest(MCPFixture, unittest.IsolatedAsyncioTestCase):
         tools = await session.list_tools()
         self.assertEqual({tool.name for tool in tools.tools}, {
             "list_discovery_datasets", "submit_strategy_spec", "start_discovery_run",
-            "get_discovery_run", "get_trial_page",
+            "get_discovery_run", "get_trial_page", "list_paper_reviews", "get_paper_review",
         })
+        self.assertTrue(all(tool.annotations.readOnlyHint for tool in tools.tools if tool.name.endswith("paper_review")
+                            or tool.name.endswith("paper_reviews")))
+        reviews = await self.call(session, "list_paper_reviews")
+        self.assertEqual([item["review_id"] for item in reviews["reviews"]], [self.review_id])
+        self.assertIsNone(reviews["next_offset"])
+        review = await self.call(session, "get_paper_review", review_id=self.review_id)
+        self.assertEqual(review["state"], "observing")
+        for ref in ("../confirmation_results/secret", "f" * 64):
+            result = await session.call_tool("get_paper_review", {"review_id": ref})
+            self.assertTrue(result.isError)
         catalog = await self.call(session, "list_discovery_datasets")
         self.assertEqual(
             [row["snapshot_id"] for row in catalog["datasets"]], [self.approved.snapshot_id]

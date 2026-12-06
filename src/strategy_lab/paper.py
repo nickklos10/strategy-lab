@@ -7,9 +7,10 @@ from decimal import Decimal, localcontext
 from itertools import pairwise
 from pathlib import Path
 
-from .backtest import ACCOUNTING_CONTEXT, BASIS_POINTS, ONE, ZERO, Bar, Costs, check_bar_order, model_fill
+from .backtest import ACCOUNTING_CONTEXT, BASIS_POINTS, ONE, ZERO, Bar, Costs, check_bar_order, model_fill_at_price
 from .bar_csv import read_bars, utc_timestamp
 from .confirmation_plan import METHOD, market_identity, parse_candidate, read_plan
+from .paper_quotes import parse_quotes
 from .paper_store import Event, apply_event, fills, ledger, open_order, read_campaign, replay_balance
 from .reports import report_bytes
 from .snapshots import sha256, verify_snapshot
@@ -37,8 +38,11 @@ def enroll(
         raise ValueError("confirmation result contains a candidate outside the frozen plan")
     if candidate is not None and candidate not in passed:
         raise ValueError("paper enrollment requires a passed confirmation candidate")
-    if mode not in ("shadow", "external") or min_orders < 2:
-        raise ValueError("use shadow or external mode and require at least two completed orders")
+    if mode not in ("shadow", "external", "manual-shadow") or min_orders < 2:
+        raise ValueError("use shadow, external, or manual-shadow mode and require at least two completed orders")
+    if mode == "manual-shadow" and (plan.market.get("venue") != "coinbase_spot"
+                                     or plan.market.get("interval") != "1d"):
+        raise ValueError("manual-shadow requires a confirmed Coinbase daily spot strategy")
     confirmation_feed = receipt["confirmation_feed"]
     paper_feed = confirmation_feed if feed is None else feed.strip()
     if not isinstance(paper_feed, str) or not paper_feed:
@@ -107,7 +111,7 @@ def record_bar(connection, bar: Bar, *, now: datetime, snapshot_id: str, scored:
     )
 
 
-def advance(path: Path, snapshot_path: Path, *, now: datetime) -> dict:
+def advance(path: Path, snapshot_path: Path, *, now: datetime, quotes: bytes | None = None) -> dict:
     snapshot = verify_snapshot(snapshot_path)
     incoming = read_bars(snapshot.raw_bars)
     for previous, current in pairwise(incoming):
@@ -117,6 +121,10 @@ def advance(path: Path, snapshot_path: Path, *, now: datetime) -> dict:
 
     with ledger(path) as connection, localcontext(ACCOUNTING_CONTEXT):
         campaign = read_campaign(connection)
+        mode = campaign["mode"]
+        if quotes is not None and mode != "manual-shadow":
+            raise ValueError("quote logs require a manual-shadow campaign")
+        sessions = parse_quotes(quotes, campaign["market"]["symbol"]) if quotes is not None else {}
         market = snapshot.market.copy()
         market["feed"] = campaign["confirmation_feed"]
         if (market_identity(market) != campaign["market"]
@@ -147,7 +155,7 @@ def advance(path: Path, snapshot_path: Path, *, now: datetime) -> dict:
         scored_tail = tuple(bar for bar in tail if bar.close_time > start)
         if scored_tail and not any(row["scored"] for row in rows) and scored_tail[0].open_time != start:
             raise ValueError("paper snapshot must cover the enrolled first open")
-        if campaign["mode"] == "external" and not rows and now > start:
+        if mode == "external" and not rows and now > start:
             raise ValueError("initialize the external paper campaign by the first scored open")
         if history[-1].close_time > start and not any(row["scored"] for row in rows):
             raise ValueError("paper warmup overlaps the scored window")
@@ -159,27 +167,55 @@ def advance(path: Path, snapshot_path: Path, *, now: datetime) -> dict:
             previous = bar
         book = replay_balance(connection, Decimal(campaign["initial_cash"]))
         costs = Costs(**{key: Decimal(value) for key, value in campaign["costs"].items()})
+        new_opens = {bar.open_time for bar in scored_tail}
+        for opened in sessions.keys() - new_opens:
+            prior = connection.execute("SELECT payload FROM manual_sessions WHERE opened_at=?", (opened.isoformat(),)).fetchone()
+            quote = sessions[opened]
+            if prior is None or prior["payload"] != (report_bytes(asdict(quote)) if quote is not None else None):
+                raise ValueError("quote log contains a revised or out-of-range session")
+        if mode == "manual-shadow" and new_opens - sessions.keys():
+            missing = min(new_opens - sessions.keys())
+            raise ValueError(f"record a quote or an explicit skip for paper session {missing.isoformat()}")
         for bar in tail:
             check_bar_order(previous, bar)
             scored = bar.open_time >= start
-            if scored and campaign["mode"] == "shadow":
+            record_bar(connection, bar, now=now, snapshot_id=snapshot.snapshot_id, scored=scored)
+            if scored and mode == "manual-shadow":
+                if previous.close_time != bar.open_time or bar.close_time - bar.open_time != timedelta(days=1):
+                    raise ValueError("manual-shadow requires consecutive daily Coinbase bars")
+                quote = sessions[bar.open_time]
+                if quote is not None and not bar.open_time <= quote.observed_at < bar.close_time:
+                    raise ValueError("manual paper quote must follow the signal and fall within its execution session")
+                connection.execute("INSERT INTO manual_sessions VALUES (?, ?)", (
+                    bar.open_time.isoformat(), report_bytes(asdict(quote)) if quote is not None else None,
+                ))
+            else:
+                quote = None
+            if scored and (mode == "shadow" or quote is not None):
                 side = desired_side(target, book.units, book.cash)
                 if side is not None:
-                    fill = model_fill(side, previous, bar, cash=book.cash, quantity=book.units, costs=costs)
+                    if quote is None:
+                        execution = bar.open_time
+                        reference = executable = bar.open_price
+                    else:
+                        execution = quote.observed_at
+                        reference = (quote.bid + quote.ask) / 2
+                        executable = quote.ask if side == "buy" else quote.bid
+                    fill = model_fill_at_price(side, previous.close_time, execution, executable,
+                                               cash=book.cash, quantity=book.units, costs=costs)
                     order_id = create_order(
                         connection, campaign, side, decision=previous.close_time, issued=previous.close_time,
-                        reference=fill.reference_price, cash=book.cash, units=book.units,
+                        reference=reference, cash=book.cash, units=book.units,
                     )
                     apply_event(connection, book, Event(
-                        order_id, order_id, bar.open_time, "fill",
+                        order_id, order_id, execution, "fill",
                         fill.quantity, fill.notional, fill.fee, fill.fill_price,
                     ), start=start, now=now)
-            record_bar(connection, bar, now=now, snapshot_id=snapshot.snapshot_id, scored=scored)
             target = signal(bar, previous)
             previous = bar
 
         issued = connection.execute("SELECT 1 FROM orders WHERE decision_at=?", (previous.close_time.isoformat(),)).fetchone()
-        if campaign["mode"] == "external" and not issued and open_order(connection) is None:
+        if mode == "external" and not issued and open_order(connection) is None:
             side = desired_side(target, book.units, book.cash)
             if side is not None:
                 create_order(connection, campaign, side, decision=previous.close_time, issued=now,
@@ -296,7 +332,7 @@ def summarize(connection, campaign: dict) -> dict:
         reference_value += reference
         observed_cost += direction * (notional - reference) + fee
         modeled_cost += reference * slip_rate + reference * (ONE + direction * slip_rate) * fee_rate
-    return {
+    report = {
         **campaign,
         "state": "ready_for_review" if not blockers else "observing", "review_blockers": blockers,
         "observed_calendar_days": completed.days, "scored_bars": count,
@@ -306,11 +342,19 @@ def summarize(connection, campaign: dict) -> dict:
         "open_order": dict(order) if order is not None else None,
         "reconciliation": dict(reconciliation) if reconciliation is not None else None,
         "completed_orders_with_fills": len(closed), "fill_count": len(audit), "fees_paid": str(fees),
-        "execution_reference": "next_open" if campaign["mode"] == "shadow" else "signal_close",
+        "execution_reference": {
+            "shadow": "next_open", "external": "signal_close", "manual-shadow": "quote_midpoint",
+        }[campaign["mode"]],
         "observed_shortfall_bps": str(observed_cost / reference_value * BASIS_POINTS) if reference_value else None,
         "modeled_shortfall_bps": str(modeled_cost / reference_value * BASIS_POINTS) if reference_value else None,
         "feed_differs_from_confirmation": campaign["paper_feed"] != campaign["confirmation_feed"],
     }
+    if campaign["mode"] == "manual-shadow":
+        quoted, total = connection.execute("SELECT COUNT(payload), COUNT(*) FROM manual_sessions").fetchone()
+        latest = connection.execute("SELECT payload FROM manual_sessions WHERE payload IS NOT NULL ORDER BY opened_at DESC LIMIT 1").fetchone()
+        report.update(quoted_sessions=quoted, skipped_sessions=total - quoted,
+                      last_operator_quote=json.loads(latest["payload"]) if latest else None)
+    return report
 
 
 def status(path: Path, *, details: bool = False) -> dict:
